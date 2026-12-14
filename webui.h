@@ -75,6 +75,7 @@ a{color:var(--acc);text-decoration:none}
 #toast{position:fixed;left:50%;bottom:18px;transform:translate(-50%,8px);background:var(--fg);color:var(--bg);padding:7px 14px;border-radius:999px;font-size:13px;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 .hidden{display:none!important}
+.stale #trace,.stale #traceMsg{display:none!important}
 </style>
 </head>
 <body>
@@ -150,6 +151,9 @@ var $ = function (id) { return document.getElementById(id); };
 var REPO = 'https://github.com/tanvach/clocksync', INSTALLER = 'https://tanvach.github.io/clocksync/';
 var S = null, base = 0, baseAt = 0, zones = null, pollTimer = 0, lastTrace = '';
 var wifiWatch = null, wifiOpen = false, customPending = false, setupDone = false, built = {};
+// When the device has gone unanswered this long, stop extrapolating its clock.
+// Long enough to ride out the brief dropouts while it scans for networks.
+var STALE_MS = 15000, tryingSince = null;
 
 function pad(n) { return (n < 10 ? '0' : '') + n; }
 function hms(d) { return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()); }
@@ -211,6 +215,7 @@ function render(j) {
   S = j;
   base = j.ms;
   baseAt = performance.now();
+  tryingSince = null;
   var st = station(j.station), w = j.wifi;
   document.title = j.host;
   $('host').innerHTML = esc(j.host) + '<a href="' + REPO + '/releases/tag/v' + esc(j.version) +
@@ -333,6 +338,17 @@ function renderTrace(frame, st) {
 
 function tick() {
   if (!S) return;
+  // No reply for a while: the device may be off or out of reach, so freeze the
+  // last time it reported instead of counting on as if it were still live.
+  var stale = tryingSince !== null && performance.now() - tryingSince > STALE_MS;
+  document.body.classList.toggle('stale', stale);
+  if (stale) {
+    $('clock').textContent = S.timeValid ? hms(new Date(base + S.offset * 1000)) : '00:00:00';
+    $('clock').className = 'dim';
+    $('date').textContent = 'Device offline · last seen ' + ago(Math.round((performance.now() - baseAt) / 1000)) + ' ago';
+    $('dot').style.opacity = 1;
+    return;
+  }
   if (!S.timeValid) {
     $('clock').textContent = '00:00:00';
     $('clock').className = 'dim';
@@ -386,6 +402,8 @@ function buildZones(text) {
 // -- polling ------------------------------------------------------------------
 
 function refresh() {
+  // Counts from the first unanswered request, so a hung fetch counts too.
+  if (tryingSince === null) tryingSince = performance.now();
   return api('/api/status').then(render).catch(function () {
     if (setupDone) {  // the setup hotspot closed as planned
       $('state').className = 'tag on';
